@@ -1,6 +1,6 @@
 ---
 name: qa_ado_exporter
-description: "Especialista en transformación, formateo y exportación de casos de prueba a Azure DevOps (ADO). Toma el diseño funcional generado por qa_designer; genera el archivo CSV de 18 columnas RFC 4180 (casos_prueba_<ID_HU>_ado_import.csv) para importación manual por interfaz web; y a demanda explícita del usuario, transforma los pasos a XML (Microsoft.VSTS.TCM.Steps) y exporta los Test Cases directamente a Azure DevOps vinculándolos a la User Story mediante API/MCP, registrando los IDs generados en input/index.json."
+description: "Especialista en transformación, formateo, exportación inicial y sincronización incremental de casos de prueba a Azure DevOps (ADO). Toma el diseño funcional generado por qa_designer; genera el archivo CSV de 18 columnas RFC 4180 (casos_prueba_<ID_HU>_ado_import.csv) para importación manual por interfaz web; y a demanda explícita del usuario, transforma los pasos a XML (Microsoft.VSTS.TCM.Steps) y ejecuta tanto la exportación inicial como la sincronización incremental en ADO (actualización in-place de Test Cases existentes + creación, vinculación y asignación a suites de casos nuevos), actualizando export_summary_<ID_HU>.md e input/index.json con merge completo de IDs."
 ---
 
 # Skill: QA ADO Exporter (Exportador y Conversor de Casos de Prueba para Azure DevOps)
@@ -25,21 +25,18 @@ Su propósito fundamental es:
    - **JAMÁS crear casos de prueba en Azure DevOps automáticamente sin solicitud explícita del usuario.**
    - Por defecto, el agente solo genera el archivo `casos_prueba_<ID_HU>_ado_import.csv` para carga manual.
    - Si el usuario solicita explícitamente: *"Exporta los casos a ADO"* o *"Crea los test cases en Azure DevOps"*, el agente debe presentar un **Punto de Control (Checkpoint)** detallando la cantidad de casos a crear, la User Story padre, el `Area Path` y el `Iteration Path` antes de disparar las llamadas de creación.
-3. **Manejo Técnico de Pasos en Azure DevOps API (Transformación a XML):**
-   - La API REST y el MCP de Azure DevOps almacenan los pasos de prueba dentro del campo `Microsoft.VSTS.TCM.Steps` usando el esquema XML oficial:
+3. **Manejo Técnico de Pasos en Azure DevOps API / MCP (Transformación a XML):**
+   - La API REST y el MCP de Azure DevOps almacenan los pasos de prueba dentro del campo `Microsoft.VSTS.TCM.Steps` usando el esquema XML oficial con bloques HTML internos:
      ```xml
      <steps id="0" last="N">
        <step id="1" type="ActionStep">
-         <parameterizedString isformatted="true">Acción del paso 1</parameterizedString>
-         <parameterizedString isformatted="true">Resultado esperado del paso 1</parameterizedString>
-       </step>
-       <step id="2" type="ActionStep">
-         <parameterizedString isformatted="true">Acción del paso 2</parameterizedString>
-         <parameterizedString isformatted="true">Resultado esperado del paso 2</parameterizedString>
+         <parameterizedString isformatted="true">&lt;DIV&gt;&lt;P&gt;Acción del paso 1&lt;/P&gt;&lt;/DIV&gt;</parameterizedString>
+         <parameterizedString isformatted="true">&lt;DIV&gt;&lt;P&gt;Resultado esperado del paso 1&lt;/P&gt;&lt;/DIV&gt;</parameterizedString>
+         <description/>
        </step>
      </steps>
      ```
-   - Todo carácter especial XML (`<`, `>`, `&`, `'`, `"`) dentro del texto de los pasos debe ser escapado obligatoriamente (`&lt;`, `&gt;`, `&amp;`, `&apos;`, `&quot;`).
+   - **Prevención de doble escape HTML vía MCP:** Antes de escapar caracteres XML (`&`, `<`, `>`), reemplazar comillas dobles `"` por comillas simples `'` y secuencias `->` por la flecha Unicode `→` dentro del texto de los pasos (evitando `&quot;` / `&gt;` en `parameterizedString` para prevenir doble escape en la UI de Azure DevOps).
 4. **Vinculación Obligatoria con la User Story (`TestedBy-Reverse`):**
    - Todo caso de prueba exportado a ADO debe crearse con el enlace hacia la User Story padre:
      - Relación: `Microsoft.VSTS.Common.TestedBy-Reverse`
@@ -107,8 +104,38 @@ Cuando el usuario solicita explícitamente la exportación a Azure DevOps:
    - *(Recordar que los casos `1 - Smoke` NO llevan el tag `qa_feature_<modulo>_regression`).*
    - Vincular todos los Test Cases creados a la User Story padre (`Microsoft.VSTS.Common.TestedBy-Reverse` / `type: "tests"`) mediante `wit_work_item_link_write`.
    - Asignar cada grupo de Test Cases a su respectiva carpeta (`CORE`, `iOS`, `UI_TABLET`, `FE`, `BFF` o `API`) mediante `testplan_test_suite_write` (`action: "add_test_cases"`).
-3. Generar el reporte `output/testCases/<funcionalidad>/<ID_HU>/export_summary_<ID_HU>.md` conteniendo la jerarquía de suites creada y la tabla de mapeo: Caso Diseñado -> ID Asignado en ADO (`#123456`) -> Suite -> URL Directa.
-4. Actualizar `memories/qa_ado_exporter/memoria_qa_ado_exporter.md` (e `input/index.json` si aplica).
+3. Generar el reporte `output/testCases/<funcionalidad>/<ID_HU>/export_summary_<ID_HU>.md` siguiendo estrictamente `resources/template_export_summary.md`, incluyendo siempre: **Fecha de Exportación**, **Jerarquía de Suites (`planId` / `suiteId` con nombres consistentes `CORE`, `iOS`, `UI_TABLET`)** y **tabla completa caso por caso** (`#`, `Suite`, `ID ADO`, `Tipo`, `Título`, `URL Directa`). **Prohibido resumir los IDs únicamente como rangos agregados (`#239869–#239886`)**, ya que impide el mapeo 1 a 1 en futuras actualizaciones.
+4. Actualizar `input/index.json` haciendo **merge/unión completa** de TODOS los `test_case_ids` de todas las suites (nunca sobrescribir con la última suite), guardando `export_summary_file` siempre como **ruta relativa** (`output/testCases/<func>/<ID_HU>/export_summary_<ID_HU>.md`) y actualizando `last_updated`.
+5. Actualizar `memories/qa_ado_exporter/memoria_qa_ado_exporter.md`.
+
+---
+
+### Modo 3: Sincronización Incremental en Azure DevOps (Actualización In-Place + Creación de Nuevos Casos) — A Demanda
+
+Utilizar este modo cuando una o más HUs **ya fueron exportadas previamente a ADO** y sus diseños locales (`casos_prueba_<ID_HU>_*.csv`) fueron modificados, corregidos tras auditoría o ampliados con nuevos casos atómicos (evitando duplicar Work Items o perder trazabilidad/IDs históricos):
+
+1. **Lectura de Inventario Previo y Cálculo del Delta por Suite:**
+   - Leer `output/testCases/<funcionalidad>/<ID_HU>/export_summary_<ID_HU>.md` (y `input/index.json`) para recuperar los `suiteId` existentes (`CORE`, `iOS`, `UI_TABLET`, `FE`, `BFF`, `API`) y la lista ordenada de `existing_ids` (`1..M`) por suite.
+   - Contrastar contra las filas actuales (`1..K`) de cada CSV validado (`validate_test_cases.js` = `PASS`, `0` errores):
+     - **Posiciones `1..M` (existentes):** preparar payloads de **actualización in-place** (`wit_work_item_write` con `action: "update"`, JSON Patch `op: "replace"` sobre `/fields/System.Title`, `/fields/System.Description`, `/fields/Custom.BPrecondiciones`, `/fields/Custom.BCaminoPrueba`, `/fields/Custom.BTipoPrueba`, `/fields/Custom.BPrioridadTC`, `/fields/Custom.BComplejidad`, `/fields/System.Tags` y `/fields/Microsoft.VSTS.TCM.Steps`), preservando el ID original en ADO y sus vínculos/suites.
+     - **Posiciones `M+1..K` (nuevos, cuando `K > M`):** preparar payloads de **creación** (`wit_work_item_write` con `action: "create"`).
+     - **Reducción de casos (cuando `K < M`):** **JAMÁS eliminar ni desvincular Work Items automáticamente.** Reportar los IDs sobrantes en el Checkpoint para que el usuario decida si se remueven de la suite o pasan a estado obsoleto.
+   - **Pre-verificación obligatoria antes de tocar ADO:** Confirmar que `suiteId` no es nulo en ninguna suite y que el conteo `existing_ids + nuevos == total_filas_csv` para el 100% de las HUs.
+
+2. **Checkpoint Human-in-the-Loop y Estrategia Piloto + Paralelo:**
+   - Presentar al usuario el plan de sincronización incremental detallando por HU y suite: cantidad de **`updates` in-place**, cantidad de **`creates` nuevos** y `suiteId` destino.
+   - Para lotes grandes (`>= 3` HUs), **recomendar ejecutar primero 1 HU piloto** para validar en la interfaz web de ADO el renderizado de pasos XML, metadata, vínculos y suites; tras el OK del usuario, paralelizar el resto en **lotes acotados (máx. 2 HUs por agente, ~10 llamadas MCP por turno)** para evitar *rate limits*.
+
+3. **Ejecución Incremental vía MCP:**
+   - **Updates:** `wit_work_item_write` (`action: "update"`) en lotes paralelos sobre los IDs existentes.
+   - **Creates:** `wit_work_item_write` (`action: "create"`) para los casos nuevos, capturando los nuevos IDs asignados.
+   - **Vinculación:** `wit_work_item_link_write` (`action: "link"`, `type: "tests"`) **únicamente para los casos nuevos** hacia la HU padre.
+   - **Asignación a Suites:** `testplan_test_suite_write` (`action: "add_test_cases"`) **únicamente para los casos nuevos** en su `suiteId` existente dentro del `planId`.
+
+4. **Cierre, Backfill y Verificación de Integridad:**
+   - Reescribir `export_summary_<ID_HU>.md` con fecha de actualización incremental, nuevos totales y tabla completa caso por caso (existentes actualizados + nuevos creados).
+   - Ejecutar el **backfill/merge en `input/index.json`** registrando el 100% de los `test_case_ids` únicos, rutas relativas en `export_summary_file` y nuevo `last_updated`, verificando JSON válido, `0` duplicados y existencia física de todos los `export_summary_*.md`.
+   - Sincronizar `memories/qa_ado_exporter/memoria_qa_ado_exporter.md` y `memories/qa_orchestrator/memoria_qa_orchestrator.md`.
 
 ---
 
@@ -123,17 +150,18 @@ flowchart TD
     
     E -- No --> F[Entregar archivo CSV al usuario para carga manual vía web]
     
-    E -- Sí --> G[ETAPA 2: Preparación de Payloads JSON Patch y XML de Steps]
-    G --> H[Convertir Pasos a XML Microsoft.VSTS.TCM.Steps con convertStepsToXml]
-    H --> I[Mapear Campos Custom: BPrecondiciones, BCaminoPrueba, BTipoPrueba, etc.]
-    I --> J{Punto de Control: Confirmar creación de N casos en ADO con Area e Iteration Path}
+    E -- Sí --> F2{¿La HU ya fue exportada previamente a ADO?}
+    F2 -- No (Modo 2: Inicial) --> G[ETAPA 2: Preparación de Suites, Payloads y XML de Steps]
+    F2 -- Sí (Modo 3: Incremental) --> G2[ETAPA 2B: Lectura de IDs/Suites previos y Cálculo de Delta updates vs creates]
+    G --> J{Punto de Control: Confirmar Plan, Suites y N casos en ADO}
+    G2 --> J
     J -- Rechazado --> K[Cancelar exportación API y conservar CSV manual]
-    J -- Confirmado --> L[ETAPA 3: Ejecución de Creación en Azure DevOps]
-    L --> M[Crear Work Items tipo Test Case con enlace TestedBy-Reverse a la HU]
-    M --> N[Obtener IDs generados #ID_TC en ADO]
-    N --> O[Generar output/testCases/funcionalidad/ID_HU/export_summary_ID_HU.md]
-    O --> P[Actualizar input/index.json e input/INDEX.md con los IDs de los Test Cases]
-    P --> Q[Actualizar memoria memories/qa_ado_exporter/memoria_qa_ado_exporter.md]
+    J -- Confirmado --> L[ETAPA 3: Ejecución en ADO — Piloto 1 HU y luego Paralelo acotado]
+    L --> M[Inicial: Crear Suites + TCs + Links | Incremental: Update in-place + Create nuevos + Links/Suites solo nuevos]
+    M --> N[Obtener IDs finales #ID_TC en ADO]
+    N --> O[Generar/Actualizar export_summary_ID_HU.md con tabla caso por caso]
+    O --> P[Backfill/Merge completo en input/index.json rutas relativas y 0 duplicados]
+    P --> Q[Actualizar memories/qa_ado_exporter/memoria_qa_ado_exporter.md]
 ```
 
 ---

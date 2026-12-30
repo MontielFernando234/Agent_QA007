@@ -34,11 +34,11 @@ Edita [`qa.config.json`](../qa.config.json) en la raíz del proyecto para defini
 ```
 > Todos los scripts (`convert_to_ado_csv.js`, `export_to_ado_api.js`) toman estos valores como referencia cuando no se indican por argumento.
 
-### 2.2 Configuración del Servidor MCP de Azure DevOps
+### 2.2 Configuración del Servidor MCP de Azure DevOps y Restricciones Técnicas
 1. En Azure DevOps, dirígete a **User Settings > Personal Access Tokens > New Token**.
    - **Scopes mínimos requeridos:** `Work Items (Read & Write)`, `Project and Team (Read)`, `Test Management (Read & Write)`.
 2. **Codificación Base64 obligatoria para `@azure-devops/mcp -a pat`:**  
-   El paquete oficial de Microsoft exige el token codificado en Base64 con el prefijo `:<PAT>`.
+   El paquete oficial de Microsoft exige el token codificado en Base64 con el prefijo `:<PAT>`. En texto plano la conexión fallará con error `401 Unauthorized`.
    - **PowerShell (Windows):**
      ```powershell
      [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(":" + "TU_PAT_AQUI"))
@@ -63,8 +63,72 @@ Edita [`qa.config.json`](../qa.config.json) en la raíz del proyecto para defini
    ```
 4. Recarga la ventana del entorno (`Ctrl + Shift + P` > `Developer: Reload Window`).
 
-### 2.3 Configuración del Servidor MCP de Figma
-Instala y autoriza el plugin oficial de **Figma** desde el Marketplace del entorno. Si la API REST de Figma presenta restricciones de cuota o rate limit (HTTP 429), puedes exportar manualmente las pantallas PNG del prototipo a la carpeta `input/<plataforma>/<funcionalidad>/<ID_HU>/figma/screens/` e indexarlas con `manage_ado_index.js register-figma`.
+#### 2.2.1 Restricciones Conocidas de Azure DevOps MCP
+- **Nivel de Acceso de Usuario en ADO:** Para operaciones de lectura (`wit_work_item`, `wit_query`) basta con cualquier nivel. Para **crear Test Cases, Test Suites o vincularlos a la HU vía API/MCP** (`qa_ado_exporter`), la cuenta debe tener asignado nivel de acceso **Basic + Test Plans** (o *Basic* con permisos explícitos de administración de pruebas). Usuarios con nivel *Stakeholder* no podrán crear ni modificar Test Cases.
+- **Sobrecarga de Contexto por Consultas Extensas:** Consultas WIQL o exploraciones recursivas de Features con decenas de hijos generan respuestas JSON masivas que pueden saturar la ventana de tokens. Por diseño, el proyecto aplica la regla **Index-First**: consultar primero `input/index.json` e indexar incrementalmente.
+
+### 2.3 Configuración del Servidor MCP de Figma y Restricciones de API
+
+#### 2.3.1 Configuración del Servidor MCP
+En `~/.gemini/config/mcp_config.json`, se define el servidor `figma` mediante `figma-developer-mcp` o el servidor MCP oficial de Figma:
+```json
+{
+  "figma": {
+    "command": "npx",
+    "args": [
+      "-y",
+      "figma-developer-mcp",
+      "--stdio",
+      "--figma-api-key",
+      "TU_FIGMA_PERSONAL_ACCESS_TOKEN"
+    ]
+  }
+}
+```
+
+#### 2.3.2 Restricciones Técnicas y Límites de Cuota de la API de Figma (Rate Limit HTTP 429)
+Figma aplica políticas estrictas de limitación de tasa (*Rate Limiting*) y paywall a nivel de servidor (`api.figma.com`), las cuales afectan a **cualquier plugin, MCP o IA** (Gemini, Claude, Cursor, etc.):
+- **Cuentas Starter / Free o asientos "Viewer" / "Collaborator":** Figma impone un límite de **20 llamadas a la API por mes**. Al agotarse, la API responde con error `HTTP 429 Too Many Requests (Retry after X seconds)` bloqueando el acceso por varios días.
+- **Asientos Dev Mode / Full Seat (Pro / Org / Enterprise):** Poseen cuotas de 200 a 600 llamadas diarias.
+- **Regla del dueño del archivo:** Si un usuario con Dev Mode consulta un archivo ubicado en un equipo o proyecto gratuito/básico, aplican los límites restrictivos del propietario del archivo.
+- **Imposibilidad de evasión por plugin:** Ningún plugin de IA puede evadir esta restricción externa impuesta por Figma.
+
+#### 2.3.3 Alternativas y Soluciones Operativas Recomendadas
+1. **Flujo de Ingesta Manual (Recomendado - 0 consumo de API):**
+   - Exportar los frames o pantallas directamente desde la aplicación de Figma como `.png` (o tomar capturas nítidas).
+   - Guardar los archivos en `input/<plataforma>/<funcionalidad>/<ID_HU>/figma/screens/`.
+   - Registrar las imágenes en el índice maestro ejecutando:
+     ```bash
+     node .agents/skills/qa_ado_importer/scripts/manage_ado_index.js register-figma --id <ID_HU> --screens "pantalla1.png,pantalla2.png"
+     ```
+   - Las herramientas de análisis (`qa_analytics`) pueden inspeccionar y razonar sobre las imágenes locales mediante visión multimodal completa sin requerir llamadas al MCP.
+2. **Duplicación a Espacio Propio (*Duplicate to Drafts*):**
+   - Si la cuenta tiene licencia paga, duplicar el archivo al espacio de trabajo propio genera un nuevo `fileKey` bajo la cuota de la licencia paga.
+3. **Rotación de PAT:**
+   - En caso de contar con una cuenta de equipo con asiento *Dev Mode* disponible, actualizar el token en `mcp_config.json`.
+
+### 2.4 Configuración del Servidor MCP de Playwright y Restricciones Técnicas
+
+#### 2.4.1 Configuración del Servidor MCP
+En `~/.gemini/config/mcp_config.json`:
+```json
+{
+  "playwright": {
+    "command": "npx",
+    "args": ["@playwright/mcp@latest"]
+  }
+}
+```
+
+#### 2.4.2 Restricciones Técnicas Conocidas de Playwright MCP
+- **Aislamiento en Sandbox y Acceso de Red:**  
+  Si el entorno del agente corre en modo Sandbox estricto, no tendrá acceso de red a URLs externas ni a la red corporativa o VPN interna de Bancor. Para automatizar o interactuar con aplicaciones en vivo, los comandos de terminal o navegadores que consumen red deben ejecutarse con permisos de red (`BypassSandbox: true`).
+- **Autenticación con 2FA, OTP y Captchas:**  
+  Los flujos de inicio de sesión bancarios protegidos por doble factor (SMS, App Token o Captcha) no pueden ser resueltos de forma desatendida. Para estos casos se debe utilizar sesiones persistentes mediante `storageState.json` (cookies previamente exportadas de una sesión autenticada) o requerir asistencia del usuario para completar el login inicial.
+- **Instalación Previa de Binarios de Navegador:**  
+  El servidor MCP requiere que los binarios de los motores de navegación (`chromium`, `firefox`, `webkit`) estén descargados localmente. Si no se ejecutó previamente `npx playwright install`, cualquier invocación a `browser_navigate` fallará por falta del ejecutable del navegador.
+- **Modo Headless vs. Headed:**  
+  Por defecto, las herramientas de automatización ejecutan los navegadores en modo *headless* (sin interfaz gráfica visible). Si el usuario requiere inspeccionar visualmente la prueba en vivo en su monitor, se debe planificar la ejecución con flag `--headed` o solicitar capturas de pantalla intermedias (`browser_take_screenshot`).
 
 ---
 

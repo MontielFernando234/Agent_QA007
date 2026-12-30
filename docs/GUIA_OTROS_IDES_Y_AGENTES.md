@@ -147,3 +147,20 @@ Independientemente del IDE o modelo de IA que utilices, **el 90% del proyecto fu
 
 > **Tip para Equipos Mixtos (Multi-IDE):**  
 > Si en tu equipo una persona usa **Antigravity**, otra **Claude Code** y otra **VS Code / Codex**, mantén `.agents/rules/` y `.agents/skills/` como **única fuente de verdad** y agrega en la raíz solo pequeños archivos puente (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`) que referencien a `.agents/` sin duplicar el contenido.
+
+---
+
+## 4. Matriz de Restricciones Técnicas de los Servidores MCP
+
+Cualquiera sea el IDE o cliente de IA, los servidores MCP interactúan con servicios externos sujetos a las siguientes restricciones:
+
+| Servidor MCP | Restricción / Desafío Técnico | Causa Raíz | Solución / Alternativa del Proyecto |
+| :--- | :--- | :--- | :--- |
+| **Azure DevOps** (`@azure-devops/mcp`) | **Rechazo de PAT en texto plano (`401`)** | El flag `-a pat` exige codificación Base64 obligatoria con prefijo `:` (`:<PAT>`). | Codificar en Base64 con PowerShell/Bash según [INSTRUCTIVO_DE_USO.md](./INSTRUCTIVO_DE_USO.md). |
+| **Azure DevOps** (`@azure-devops/mcp`) | **Fallo al crear Test Cases / Suites** | El usuario de ADO tiene nivel de acceso *Stakeholder* o el PAT carece de `Test Management (Read & Write)`. | Solicitar asignación de nivel *Basic + Test Plans* y scopes completos en el PAT. |
+| **Azure DevOps** (`@azure-devops/mcp`) | **Saturación de Tokens de Contexto** | Consultas WIQL masivas devuelven payloads gigantescos de JSON. | Seguir el principio *Index-First*: usar `input/index.json` e indexar incrementalmente. |
+| **Figma** (`figma-developer-mcp`) | **Rate Limit HTTP 429 persistente** | Asientos *Viewer/Collaborator* limitados a 20 llamadas/mes. | Exportar PNGs a `figma/screens/` e indexar con `manage_ado_index.js register-figma`. |
+| **Figma** (`figma-developer-mcp`) | **Límites heredados del dueño del archivo** | Si el archivo pertenece a un equipo con plan gratuito, aplican sus límites aunque el usuario tenga Dev Mode. | Duplicar el archivo al espacio de trabajo propio (*Duplicate to drafts*). |
+| **Playwright** (`@playwright/mcp`) | **Fallo de resolución de red corporativa** | El entorno MCP corre en sandbox estricto sin acceso a red/VPN interna. | Ejecutar comandos de test/inspección con permisos de red (`BypassSandbox: true`). |
+| **Playwright** (`@playwright/mcp`) | **Bloqueo en pantallas de Login con 2FA** | Aplicaciones bancarias protegidas por SMS, OTP o Captcha no resuelven de forma desatendida. | Inyectar sesión persistente con `storageState.json` o login asistido por el usuario. |
+| **Playwright** (`@playwright/mcp`) | **Error de ejecución de navegador** | Falta de descarga previa de los motores de navegación locales. | Ejecutar previamente `npx playwright install` en el entorno o proyecto destino. |

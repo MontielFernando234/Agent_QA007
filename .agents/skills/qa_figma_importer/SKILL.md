@@ -33,6 +33,14 @@ Su propósito fundamental es:
 
 ---
 
+## 2.1 Restricciones de API de Figma (Rate Limit HTTP 429) y Fallback Manual
+Figma aplica una política estricta de cuotas sobre su API REST oficial (`api.figma.com`):
+- Cuentas Starter / Free o asientos Viewer / Collaborator: límite de **20 llamadas al mes** (bloqueo HTTP 429 persistente por varios días).
+- Ningún plugin o entorno de IA puede evadir este límite impuesto en el servidor de Figma.
+- **Estrategia de Fallback:** Cuando la API esté bloqueada por cuota o se carezca de Dev Mode, se utiliza la **carga manual**: exportar los PNGs desde Figma hacia `input/<plataforma>/<funcionalidad>/<ID_HU>/figma/screens/` e indexar con `manage_ado_index.js register-figma`.
+
+---
+
 ## 3. Arquitectura de Carpetas en `input/` (Integrada con `qa_ado_importer`)
 
 ```text

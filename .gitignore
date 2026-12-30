@@ -40,3 +40,6 @@ memories/**/*.md
 !memories/**/.gitkeep
 # Playwright CLI output (may contain credentials)
 .playwright-cli/
+
+# Playwright MCP output (may contain credentials)
+.playwright-mcp/
